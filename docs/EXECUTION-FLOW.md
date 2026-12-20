@@ -132,3 +132,20 @@ task waits for `POST /api/runs/{id}/approval {"approved": ["ISSUE-1", ...]}` (or
 approves nothing). It then calls `graph.ainvoke(Command(resume=decision))` on the same thread id; the
 checkpointer restores the state. Human wait time is excluded from the run's time budget, and Cancel
 also works while waiting.
+
+## Surviving a backend restart
+
+Checkpoints are stored in SQLite (`data/checkpoints.db`, `AsyncSqliteSaver`), keyed by run id.
+
+- **Shutdown** (Ctrl+C, redeploy): runs are stopped but their status and checkpoint are kept.
+  A hard crash leaves the same state behind.
+- **Startup**: `RunService.resume_unfinished()` finds runs still marked running / paused /
+  awaiting approval and calls `graph.ainvoke(None)` on their thread, which continues from the last
+  checkpoint. The step that was in progress runs again with a fresh browser session (a browser can't
+  be checkpointed). A run that was waiting for approval asks again with the same drafts.
+- **Bookkeeping**: `_restore()` settles the nodes the old process left open as *skipped*, adds a
+  "Resumed after backend restart" node (shown in the Story feed), carries the LLM / tool-call counts
+  over from the stored events so budgets still hold, and continues the event sequence numbers.
+- **Limits**: a run is resumed at most `QA_MAX_RESUMES` times (default 2) to stop crash loops; runs
+  without a checkpoint, or set `QA_RESUME_ON_STARTUP=false`, are marked *interrupted*. A finished
+  run's checkpoints are deleted.

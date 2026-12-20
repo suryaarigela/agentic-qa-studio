@@ -88,3 +88,11 @@ describe('subtree', () => {
     expect(ids).toEqual(['plan', 'plan-out', 'rag', 'vs']);
   });
 });
+
+describe('resumed runs', () => {
+  it('tells the reader the run survived a backend restart', () => {
+    const nodes = [...run(), node({ id: 'res', kind: 'guardrail', parent_id: 'req', agent: 'supervisor', label: 'Resumed after backend restart' })];
+    const line = buildStory(nodes, 'running').lines.find((l) => l.nodeId === 'res');
+    expect(line?.text).toContain('continued from its last saved checkpoint');
+  });
+});

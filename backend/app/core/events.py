@@ -49,6 +49,8 @@ class EventBus:
 
     async def emit(self, run_id: str, type_: str, payload: dict[str, Any]) -> dict[str, Any]:
         async with self._lock:  # strict ordering per process
+            if run_id not in self._seq:  # continue the sequence of a run resumed after a restart
+                self._seq[run_id] = await self.store.max_seq(run_id)
             self._seq[run_id] += 1
             seq = self._seq[run_id]
             event = {"run_id": run_id, "seq": seq, "ts": time.time() * 1000, "type": type_,

@@ -29,8 +29,11 @@ async def lifespan(app: FastAPI):
     app.state.settings, app.state.store, app.state.bus, app.state.mcp = settings, store, bus, mcp
     app.state.rag = RagService(settings)  # requirements knowledge base (SQLite + sqlite-vec)
     app.state.runs = RunService(settings, store, bus, mcp, app.state.rag)
+    await app.state.runs.open()
     # Discover MCP tools in the background so the API is available immediately.
     owner = asyncio.create_task(mcp.serve(), name="mcp-owner")
+    # Continue runs the previous process left unfinished (each re-opens its own MCP sessions).
+    resumer = asyncio.create_task(app.state.runs.resume_unfinished(), name="resume-runs")
     try:
         yield
     finally:

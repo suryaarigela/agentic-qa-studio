@@ -63,6 +63,7 @@ All settings are environment variables (`backend/.env`, prefix `QA_`). See [.env
 | `QA_BROWSER_ALLOWED_ORIGINS` | Browser-level origin allowlist passed to Playwright MCP (defense in depth) |
 | `QA_MAX_SCENARIOS`, `QA_MAX_LLM_CALLS`, `QA_MAX_TOOL_CALLS`, `QA_MAX_RUN_SECONDS` | Execution budgets |
 | `QA_GITHUB_TOKEN`, `QA_GITHUB_REPO` | Optional. Enables the GitHub MCP server (Docker image `ghcr.io/github/github-mcp-server:v2.3.0`). Use a fine-grained token limited to one repo with *Issues: read/write* and *Contents: read*. All GitHub calls are pinned to `QA_GITHUB_REPO`. |
+| `QA_RESUME_ON_STARTUP`, `QA_MAX_RESUMES` | Continue unfinished runs from their SQLite checkpoint after a restart (default on, at most 2 resumes per run) |
 | `QA_REQUIRE_DEFECT_REVIEW`, `QA_APPROVAL_TIMEOUT_S` | Human approval gate for defects / issue filing (default on, 30 min timeout: no decision = nothing published) |
 | `QA_EMBEDDING_MODEL` | RAG embeddings: `nomic-embed-text` (Ollama) or an OpenAI embedding model when the provider is `openai` |
 | `QA_RAG_TOP_K`, `QA_RAG_MIN_SCORE`, `QA_RAG_MAX_HITS`, `QA_RAG_CONTEXT_CHARS` | Retrieval depth, similarity floor and the planner's context budget for requirements |

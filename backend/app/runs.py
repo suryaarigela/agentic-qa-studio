@@ -7,13 +7,14 @@ import time
 import uuid
 from typing import Any, Literal
 
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from app.agents.context import RunContext
 from app.agents.graph import build_graph
 from app.config import Settings
-from app.core.events import EventBus, Tracer
+from app.core.events import EventBus, Span, Tracer
 from app.core.harness import BudgetExceeded, RunBudget, RunCancelled, RunControl
 from app.core.security import validate_target_url
 from app.core.store import Store
@@ -43,11 +44,78 @@ class RunService:
     def __init__(self, settings: Settings, store: Store, bus: EventBus, mcp: MCPClientManager,
                  rag: RagService | None = None):
         self.settings, self.store, self.bus, self.mcp, self.rag = settings, store, bus, mcp, rag
-        self.graph = build_graph()
+        self.graph = build_graph()  # in-memory checkpoints until open() attaches the SQLite saver
+        self._saver_cm = None
+        self._shutting_down = False
         self.tasks: dict[str, asyncio.Task] = {}
         self.controls: dict[str, RunControl] = {}
         self.approvals: dict[str, tuple[asyncio.Future, dict[str, Any]]] = {}  # run_id -> (decision, payload)
         self.max_concurrent = asyncio.Semaphore(2)
+
+    async def open(self) -> None:
+        """Persist LangGraph checkpoints in SQLite, so a run can continue after a backend restart."""
+        self._saver_cm = AsyncSqliteSaver.from_conn_string(str(self.settings.checkpoint_db_path))
+        saver = await self._saver_cm.__aenter__()
+        await saver.setup()
+        self.graph = build_graph(saver)
+
+    async def resume_unfinished(self) -> list[str]:
+        """Continue runs a previous process left unfinished, from their last checkpoint.
+
+        The graph re-runs the step that was in progress (the browser session itself can't be restored, so
+        that step starts again); a run waiting for approval waits again. Runs without a checkpoint, or
+        that were already resumed `max_resumes` times, are marked interrupted.
+        """
+        resumed = []
+        for r in await self.store.unfinished_runs():
+            config = {"configurable": {"thread_id": r["id"]}}
+            snap = await self.graph.aget_state(config)
+            ok = (self.settings.resume_on_startup and r["status"] != "cancelling" and bool(snap.values)
+                  and r["resumes"] < self.settings.max_resumes)
+            if not ok:
+                await self.store.update_run(r["id"], status="interrupted",
+                                            summary="Backend restarted; the run could not be resumed")
+                continue
+            await self.store.mark_resumed(r["id"])
+            req = RunRequest(url=r["url"], mode=r["mode"], instructions=r["instructions"],
+                             document_ids=snap.values.get("document_ids") or [])
+            control = RunControl(RunBudget(self.settings.max_llm_calls, self.settings.max_tool_calls,
+                                           self.settings.max_run_seconds))
+            self.controls[r["id"]] = control
+            self.tasks[r["id"]] = asyncio.create_task(
+                self._execute(r["id"], r["url"], req, control, resume=r["resumes"] + 1), name=r["id"])
+            resumed.append(r["id"])
+            log.info("resuming run_id=%s from checkpoint (resume %d)", r["id"], r["resumes"] + 1)
+        return resumed
+
+    async def _restore(self, run_id: str, tracer: Tracer, control: RunControl, resume: int) -> Span:
+        """Settle the nodes the crashed process left open and carry the budget over from its events."""
+        nodes: dict[str, dict[str, Any]] = {}
+        first = last = None
+        for e in await self.store.get_events(run_id):
+            first, last = first or e["ts"], e["ts"]
+            if e.get("type") == "node":
+                n = e["node"]
+                nodes.setdefault(n["id"], {}).update({k: v for k, v in n.items() if k != "data"})
+        b = control.budget
+        b.llm_calls = sum(n.get("kind") == "llm" for n in nodes.values())
+        b.tool_calls = sum(n.get("kind") == "mcp_tool" for n in nodes.values())
+        b.started = time.time() - ((last or 0) - (first or 0)) / 1000  # downtime is not run time
+        for nid, n in nodes.items():
+            if n.get("status") in ("running", "pending", "awaiting_approval") and n.get("kind") != "request":
+                await tracer.bus.emit(run_id, "node", {"node": {
+                    "id": nid, "status": "skipped", "ended_at": time.time() * 1000,
+                    "error": "Backend restarted during this step; it is re-run from the last checkpoint"}})
+        req_id = next((i for i, n in nodes.items() if n.get("kind") == "request"), None)
+        request = Span(tracer, req_id, "request", None) if req_id else await tracer.start(
+            "request", "User Request (resumed)", None)
+        tracer.open[request.id] = request
+        note = await tracer.start("guardrail", "Resumed after backend restart", request, agent="supervisor",
+                                  resume=resume, carried_over={"llm_calls": b.llm_calls, "tool_calls": b.tool_calls},
+                                  detail="Continued from the last LangGraph checkpoint (SQLite). The step that was "
+                                         "running is executed again with a fresh browser session.")
+        await note.end("completed")
+        return request
 
     async def start(self, req: RunRequest) -> str:
         url = validate_target_url(req.url, self.settings.allowed_domain_list)  # raises SecurityError
@@ -120,17 +188,22 @@ class RunService:
                 await self.store.update_run(run_id, status="running")
                 await tracer.run_status("running")
 
-    async def _execute(self, run_id: str, url: str, req: RunRequest, control: RunControl) -> None:
+    async def _execute(self, run_id: str, url: str, req: RunRequest, control: RunControl,
+                       resume: int = 0) -> None:
         tracer = Tracer(self.bus, run_id)
         status, summary, result = "failed", None, None
         async with self.max_concurrent:
             await self.store.update_run(run_id, status="running")
             await tracer.run_status("running", llm={"provider": self.settings.llm_provider,
-                                                    "model": self.settings.llm_model})
-            request = await tracer.start("request", "User Request", None, url=url, mode=req.mode,
-                                         instructions=req.instructions,
-                                         **({"requirement_documents": self._doc_names(req.document_ids)}
-                                            if req.mode == "requirements" else {}))
+                                                    "model": self.settings.llm_model},
+                                    **({"resumed": resume} if resume else {}))
+            if resume:
+                request = await self._restore(run_id, tracer, control, resume)
+            else:
+                request = await tracer.start("request", "User Request", None, url=url, mode=req.mode,
+                                             instructions=req.instructions,
+                                             **({"requirement_documents": self._doc_names(req.document_ids)}
+                                                if req.mode == "requirements" else {}))
             stack = None
             try:
                 mcp_span = await tracer.start("mcp_client", "MCP session setup", request,
@@ -148,7 +221,8 @@ class RunService:
                                                      control=control, settings=self.settings),
                                  policy=policy, llm=create_chat_model(self.settings), request_node=request.id,
                                  rag=self.rag)
-                graph_input: Any = {"run_id": run_id, "url": url, "instructions": req.instructions,
+                # None = continue the checkpointed thread (after a restart) instead of starting over.
+                graph_input: Any = None if resume else {"run_id": run_id, "url": url, "instructions": req.instructions,
                                      "mode": req.mode, "document_ids": req.document_ids, "step": 0, "attempts": {}, "errors": [], "findings": [],
                                      "nodes": {}}
                 config = {"configurable": {"thread_id": run_id},
@@ -182,10 +256,13 @@ class RunService:
                 status, summary = "failed", f"{type(exc).__name__}: {exc}"
                 await request.fail(summary)
             finally:
-                await tracer.close_open("skipped" if status == "cancelled" else "failed",
-                                        "run ended before this step completed")
-                await self.store.update_run(run_id, status=status, summary=summary, result=result)
-                await tracer.run_status(status, summary=summary, usage=control.budget.snapshot())
+                if self._shutting_down:  # backend is stopping: keep status + checkpoint so it can resume
+                    log.info("run_id=%s left resumable at shutdown", run_id)
+                else:
+                    await tracer.close_open("skipped" if status == "cancelled" else "failed",
+                                            "run ended before this step completed")
+                    await self.store.update_run(run_id, status=status, summary=summary, result=result)
+                    await tracer.run_status(status, summary=summary, usage=control.budget.snapshot())
                 if stack:  # tear down this run's isolated MCP servers (browser)
                     try:
                         await stack.aclose()
@@ -193,13 +270,24 @@ class RunService:
                         log.warning("mcp teardown error run_id=%s err=%r", run_id, exc)
                 self.controls.pop(run_id, None)
                 self.tasks.pop(run_id, None)
+                if not self._shutting_down:  # finished: its checkpoints are no longer needed
+                    await self._drop_checkpoints(run_id)
+
+    async def _drop_checkpoints(self, run_id: str) -> None:
+        try:
+            await self.graph.checkpointer.adelete_thread(run_id)
+        except Exception as exc:  # noqa: BLE001 - housekeeping only
+            log.warning("checkpoint cleanup failed run_id=%s err=%r", run_id, exc)
 
     async def shutdown(self) -> None:
+        self._shutting_down = True
         for c in self.controls.values():
             c.cancel()
         for t in list(self.tasks.values()):
             t.cancel()
         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+        if self._saver_cm:
+            await self._saver_cm.__aexit__(None, None, None)
 
     def active(self) -> dict[str, Any]:
         return {rid: {"paused": c.paused, "cancelled": c.cancelled} for rid, c in self.controls.items()}

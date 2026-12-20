@@ -134,6 +134,12 @@ export function buildStory(all: ExecNode[], runStatus: string): { stages: Stage[
     add(r, 'request', 'info', 'alt_route', text);
   }
 
+  // Backend restarts the run survived (resumed from its LangGraph checkpoint).
+  for (const r of nodes.filter((n) => n.kind === 'guardrail' && n.label.startsWith('Resumed after backend restart'))) {
+    add(r, 'request', 'warn', 'restart_alt',
+      'The backend restarted; the run continued from its last saved checkpoint (the interrupted step runs again)', r.started_at);
+  }
+
   // Hidden prompt injection: told once per run, not once per page read.
   const inj = nodes.filter((n) => n.kind === 'guardrail' && n.label.startsWith('Prompt injection'));
   if (inj.length) add(inj[0], 'discovery', 'warn', 'shield',

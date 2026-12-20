@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     # Human-in-the-loop
     require_defect_review: bool = True      # pause for human triage/approval when defects are found
     approval_timeout_s: int = 1800          # no decision within this time = nothing is published
+    resume_on_startup: bool = True          # continue unfinished runs from their last checkpoint
+    max_resumes: int = 2                    # per run; stops a crash loop from resuming forever
 
     # RAG (Phase 3): requirements documents -> chunks -> embeddings -> sqlite-vec
     embedding_model: str = "nomic-embed-text"   # Ollama model, or an OpenAI embedding model when provider=openai
@@ -95,6 +97,10 @@ class Settings(BaseSettings):
     @property
     def artifacts_dir(self) -> Path:
         return self.data_dir / "artifacts"
+
+    @property
+    def checkpoint_db_path(self) -> Path:
+        return self.data_dir / "checkpoints.db"
 
     @property
     def rag_db_path(self) -> Path:

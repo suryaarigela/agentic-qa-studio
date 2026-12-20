@@ -8,6 +8,8 @@ from typing import Any
 
 import aiosqlite
 
+UNFINISHED = ("running", "paused", "queued", "cancelling", "awaiting_approval")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
@@ -40,11 +42,26 @@ class Store:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.executescript(SCHEMA)
-        # Runs interrupted by a server restart can never finish: mark them.
-        await self._db.execute(
-            "UPDATE runs SET status='interrupted' WHERE status IN ('running','paused','queued','cancelling','awaiting_approval')"
-        )
+        try:  # migration: how often a run was resumed after a restart (bounds crash loops)
+            await self._db.execute("ALTER TABLE runs ADD COLUMN resumes INTEGER NOT NULL DEFAULT 0")
+        except aiosqlite.OperationalError:
+            pass
         await self._db.commit()
+
+    async def unfinished_runs(self) -> list[dict[str, Any]]:
+        """Runs a previous backend process left unfinished (candidates for resume after a restart)."""
+        cur = await self.db.execute(
+            "SELECT id, url, mode, instructions, status, resumes FROM runs "
+            f"WHERE status IN ({','.join('?' * len(UNFINISHED))})", tuple(UNFINISHED))
+        return [dict(r) for r in await cur.fetchall()]
+
+    async def mark_resumed(self, run_id: str) -> None:
+        await self.db.execute("UPDATE runs SET resumes = resumes + 1 WHERE id=?", (run_id,))
+        await self.db.commit()
+
+    async def max_seq(self, run_id: str) -> int:
+        cur = await self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE run_id=?", (run_id,))
+        return (await cur.fetchone())[0]
 
     async def close(self) -> None:
         if self._db:
