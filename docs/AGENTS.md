@@ -92,8 +92,11 @@ executed or could not be verified). Blocked scenarios can be retried once if the
 ## Defect investigation and human approval (Phase 2)
 
 * **Classification is decided by the harness, not the LLM** ([`investigator.py`](../backend/app/agents/investigator.py)):
-  `confirmed` needs machine-checkable evidence (the expected value is absent from the page after every
-  step ran, or a link returned 404); everything else is `suspected` (rests on the AI judge only).
+  `confirmed` needs machine-checkable evidence: a link returned 404, or an expected value is absent from the
+  page after every step ran **and that value is stated by a trusted source** (the user's instructions or a
+  retrieved requirement; the planner stores the requirements' values as `rag.anchor_values`). An expected
+  value the planner wrote itself may be wrong (a 3B model once expected $55.00 for $80 + $25), so a
+  mismatch against it is only `suspected`, as is anything resting on the AI judge alone.
   The LLM writes the root-cause hypothesis; its confidence is capped at `medium` for suspected defects
   or when no source code was inspected, and it may only cite files that GitHub tool results returned.
 * **Evidence** is gathered with deterministic MCP calls (page reload, console errors, failed network

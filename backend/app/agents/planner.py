@@ -10,7 +10,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from app.agents import prompts
 from app.agents.context import RunContext
 from app.agents.discovery import compact_pages
-from app.agents.matching import concrete_values, name_score, step_element_names
+from app.agents.matching import VALUE_TOKEN, concrete_values, name_score, step_element_names
 from app.agents.runtime import structured_call
 from app.agents.schemas import TestPlan, TestScenario
 from app.agents.state import QAState, agent_node
@@ -163,6 +163,9 @@ async def retrieve_requirements(state: QAState, ctx: RunContext, span: Span) -> 
     block = "\n\n".join(f"[{h['ref']}] ({h['source']})\n{h['text']}" for h in merged.hits)
     rag_state = {"document_ids": doc_ids, "documents": [names.get(i, i) for i in doc_ids], "queries": queries,
                  "retrieved": [_hit_view(h) for h in merged.hits], "refs": merged.refs,
+                 # Values the requirements state (full text, not the 300-char view): expected values that
+                 # match these count as confirmed evidence for the Defect Investigation Agent.
+                 "anchor_values": sorted({v for h in merged.hits for v in VALUE_TOKEN.findall(h["text"])}),
                  "catalog": [{k: r[k] for k in ("req_id", "text", "document", "page", "section")} for r in catalog],
                  "node": root.id}
     return rag_state, block, findings

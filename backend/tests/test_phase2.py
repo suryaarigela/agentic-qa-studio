@@ -8,7 +8,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
-from app.agents.investigator import broken_link_investigation, cap_confidence, classify, needs_investigation
+from app.agents.investigator import (anchored, broken_link_investigation, cap_confidence, classify,
+                                     needs_investigation, trusted_text)
 from app.agents.reporter import issue_drafts
 from app.agents.supervisor import FINISH, allowed_next
 from app.config import Settings
@@ -42,8 +43,10 @@ def test_no_investigation_when_everything_passed():
 
 
 def test_classification_is_deterministic():
-    assert classify(FAILED)[0] == "confirmed"
-    assert classify({**FAILED, "expected_missing": []})[0] == "suspected"
+    # The expected value must come from a trusted source to count as confirmed evidence.
+    assert classify(FAILED, "Add both products; the cart must show Total: $105.00")[0] == "confirmed"
+    assert classify(FAILED)[0] == "suspected"                       # planner-invented expectation
+    assert classify({**FAILED, "expected_missing": []}, "$105.00")[0] == "suspected"
     assert cap_confidence("high", "suspected", has_code=True) == "medium"   # LLM can't over-claim
     assert cap_confidence("high", "confirmed", has_code=False) == "medium"
     assert cap_confidence("high", "confirmed", has_code=True) == "high"
@@ -124,3 +127,15 @@ async def test_langgraph_interrupt_pauses_and_resumes():
     out = await app.ainvoke(Command(resume={"approved": ["ISSUE-1"]}), cfg)
     assert out["decision"] == {"approved": ["ISSUE-1"]} and out["log"] == ["published"]
     assert calls == ["gate", "gate"]
+
+
+def test_expected_values_are_anchored_to_trusted_sources():
+    assert anchored("Total: $41.50", "2 adults + 1 child give \"Total: $41.50\"")
+    assert anchored("$41.5", "Total: $41.50")                          # money compares by amount
+    assert anchored("$1,200.00", "a limit of $1200")
+    assert not anchored("$55.00", "Total: $105.00")
+    assert anchored("Items: 2", "the badge shows Items: 2")
+    assert not anchored("Items: 2", "type 2 into Adult tickets")       # a bare number is not enough
+    state = {"instructions": "verify the total", "rag": {"anchor_values": ["Total: $41.50"]}}
+    assert classify({**FAILED, "expected_missing": ["Total: $41.50"]}, trusted_text(state))[0] == "confirmed"
+    assert classify(FAILED, trusted_text(state))[0] == "suspected"
