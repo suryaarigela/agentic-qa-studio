@@ -1,0 +1,77 @@
+# Agent-specific tool registration and permission boundaries.
+# Tool patterns are "server:tool" globs. Global deny always wins over allow.
+global_deny:
+  - "playwright:browser_run_code_unsafe"   # arbitrary code execution
+  - "playwright:browser_evaluate"          # arbitrary JS in page
+  - "playwright:browser_file_upload"       # local file exfiltration
+  - "playwright:browser_drop"
+  - "playwright:browser_network_request"
+  - "filesystem:move_file"                 # agents only create report files, never move/edit others
+  - "filesystem:edit_file"
+  - "github:create_or_update_file"         # no repository writes from a testing tool
+  - "github:push_files"
+  - "github:delete_file"
+  - "github:create_branch"
+  - "github:create_repository"
+  - "github:fork_repository"
+  - "github:sub_issue_write"
+
+# Arguments the harness strips before a call (e.g. LLM-chosen file paths = uncontrolled disk writes;
+# snapshot depth limits that hide content). Keys are "server:tool" globs.
+strip_args:
+  "playwright:*": ["filename"]
+  "playwright:browser_snapshot": ["depth", "boxes", "target"]
+  # `slowly` types key by key without clearing the field ("0" + "1" -> "10"): always use fill semantics.
+  "playwright:browser_type": ["slowly"]
+
+# Tools that perform external writes: refused unless a human approved that exact action in the
+# dashboard (LangGraph interrupt). The gateway also pins GitHub calls to QA_GITHUB_REPO and only
+# allows issue_write with method=create.
+approval_required:
+  - "github:issue_write"
+  - "github:add_issue_comment"
+
+agents:
+  supervisor:
+    tools: []
+  discovery:
+    max_iterations: 6
+    tools:
+      - "playwright:browser_navigate"
+      - "playwright:browser_snapshot"
+      - "playwright:browser_navigate_back"
+  planner:
+    tools: []
+  executor:
+    max_iterations: 8
+    tools:
+      - "playwright:browser_navigate"
+      - "playwright:browser_snapshot"
+      - "playwright:browser_click"
+      - "playwright:browser_type"
+      - "playwright:browser_select_option"
+      - "playwright:browser_press_key"
+  investigator:
+    max_iterations: 4
+    tools:
+      - "playwright:browser_navigate"
+      - "playwright:browser_snapshot"
+      - "playwright:browser_console_messages"
+      - "playwright:browser_network_requests"
+      - "github:search_code"
+      - "github:get_file_contents"
+      - "github:search_issues"
+  reporter:
+    tools:
+      - "filesystem:create_directory"
+      - "filesystem:write_file"
+      - "filesystem:list_allowed_directories"
+      - "github:search_issues"
+      - "github:issue_write"
+  # Deterministic harness actions (evidence capture, grounding) run under this profile,
+  # never exposed to an LLM.
+  harness:
+    tools:
+      - "playwright:browser_navigate"
+      - "playwright:browser_snapshot"
+      - "playwright:browser_take_screenshot"

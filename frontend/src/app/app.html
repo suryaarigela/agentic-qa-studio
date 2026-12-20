@@ -1,0 +1,178 @@
+<header class="top">
+  <div class="logo"><mat-icon>hub</mat-icon></div>
+  <div class="titles">
+    <span class="brand">Agentic QA Studio</span>
+    <span class="sub">Multi-agent AI testing &amp; observability</span>
+  </div>
+  <span class="spacer"></span>
+  @if (store.isActive()) { <span class="live"><i></i>LIVE</span> }
+  @if (config(); as c) {
+    <span class="chip" matTooltip="Configured LLM provider"><mat-icon>psychology</mat-icon>{{ c.llm.provider }} · <b>{{ c.llm.model }}</b></span>
+  }
+  @for (s of servers(); track s.name) {
+    <span class="chip"
+          [matTooltip]="s.state + ' · ' + s.scope + ' scope · ' + s.tools.length + ' tools discovered' + (s.error ? ' · ' + s.error : '')">
+      <i class="dot tone-{{ s.state }}"></i>MCP · <b>{{ s.name }}</b><small>{{ s.tools.length }} tools</small>
+    </span>
+  }
+</header>
+
+<div class="layout">
+  <aside class="left">
+    <section class="panel">
+      <h2><mat-icon>rocket_launch</mat-icon>New test session</h2>
+      <mat-form-field appearance="outline" class="full">
+        <mat-label>Website URL (allowlisted)</mat-label>
+        <mat-icon matPrefix>language</mat-icon>
+        <input matInput [(ngModel)]="form.url" name="url">
+        <mat-hint>Allowed: {{ config()?.allowed_domains?.join(', ') }}</mat-hint>
+      </mat-form-field>
+      <mat-form-field appearance="outline" class="full">
+        <mat-label>Testing instructions</mat-label>
+        <textarea matInput rows="4" [(ngModel)]="form.instructions" name="instructions"></textarea>
+      </mat-form-field>
+      <mat-form-field appearance="outline" class="full">
+        <mat-label>Testing mode</mat-label>
+        <mat-select [(ngModel)]="form.mode" name="mode">
+          <mat-option value="exploratory">Exploratory testing</mat-option>
+          <mat-option value="requirements">Requirements-based testing (RAG)</mat-option>
+        </mat-select>
+        @if (form.mode === 'requirements') {
+          <mat-hint>{{ docIds().length }} requirements document(s) selected below</mat-hint>
+        }
+      </mat-form-field>
+      <button class="cta" (click)="start()" [disabled]="starting()">
+        <mat-icon>{{ starting() ? 'hourglass_top' : 'play_arrow' }}</mat-icon>
+        {{ starting() ? 'Starting…' : 'Start testing session' }}
+      </button>
+      @if (error()) { <div class="err"><mat-icon>error</mat-icon>{{ error() }}</div> }
+    </section>
+
+    <section class="panel" [class.focus]="form.mode === 'requirements'">
+      <h2><mat-icon>menu_book</mat-icon>Requirements library <span class="tag">RAG</span></h2>
+      @if (config()?.rag; as r) { <div class="ragmeta">Embeddings {{ r.embedding_model }} · {{ r.vector_store }}</div> }
+      <app-documents-panel [(selected)]="docIds" />
+    </section>
+
+    <section class="panel">
+      <h2><mat-icon>groups</mat-icon>Agents</h2>
+      <div class="agents">
+        @for (a of agentStatus(); track a.name) {
+          <div class="agent" [class.on]="a.status === 'running'" [style.--agent]="a.color">
+            <div class="aicon"><mat-icon>{{ a.icon }}</mat-icon></div>
+            <div class="ainfo">
+              <span class="aname">{{ a.name }}</span>
+              <span class="astate">
+                <i class="dot tone-{{ a.status }}"></i>
+                {{ statusText(a.status) }}
+                @if (a.runs > 1) { <small>×{{ a.runs }}</small> }
+              </span>
+            </div>
+          </div>
+        }
+      </div>
+    </section>
+
+    <section class="panel grow">
+      <h2><mat-icon>history</mat-icon>History <small>{{ history().length }}</small></h2>
+      <div class="history">
+        @for (r of history(); track r.id) {
+          <div class="run tone-{{ r.status }}" [class.sel]="r.id === store.runId()" (click)="open(r)">
+            <div class="rhead">
+              <span class="pill tone-{{ r.status }}">{{ label(r.status) }}</span>
+              <small>{{ r.created_at * 1000 | date: 'MMM d · HH:mm' }}</small>
+            </div>
+            <div class="url"><mat-icon>link</mat-icon>{{ host(r.url) }}</div>
+            <div class="ins">{{ r.instructions || 'Exploratory test' }}</div>
+          </div>
+        } @empty { <p class="muted">No runs yet.</p> }
+      </div>
+    </section>
+  </aside>
+
+  <main class="center" [class.storymode]="view() === 'story'">
+    <div class="runbar">
+      @if (store.runId(); as id) {
+        <div class="runid">
+          <span class="pill tone-{{ store.status() }}">{{ label(store.status()) }}</span>
+          @if (store.replaying()) { <span class="pill tone-replay">replaying</span> }
+          <code [matTooltip]="id">{{ id }}</code>
+        </div>
+        @let u = store.usage();
+        <div class="kpis">
+          <div class="kpi" matTooltip="LLM invocations"><mat-icon>psychology</mat-icon><b>{{ u.llm_calls }}</b><span>LLM</span></div>
+          <div class="kpi" matTooltip="MCP tool calls"><mat-icon>build</mat-icon><b>{{ u.tool_calls }}</b><span>tools</span></div>
+          <div class="kpi" [matTooltip]="'Tokens: ' + u.input_tokens + ' in / ' + u.output_tokens + ' out'"><mat-icon>token</mat-icon><b>{{ k(u.input_tokens + u.output_tokens) }}</b><span>tokens</span></div>
+          <div class="kpi" matTooltip="Estimated LLM cost"><mat-icon>payments</mat-icon><b>${{ u.cost_usd | number: '1.2-4' }}</b></div>
+        </div>
+        @if (activeAgents().length) {
+          <span class="active" [matTooltip]="activeAgents().join(' → ')"><mat-icon>bolt</mat-icon>{{ activeAgents()[activeAgents().length - 1] }}</span>
+        }
+        <span class="spacer"></span>
+        @if (store.isActive()) {
+          @if (store.status() === 'paused') {
+            <button class="btn" (click)="control('resume')"><mat-icon>play_arrow</mat-icon>Resume</button>
+          } @else {
+            <button class="btn" (click)="control('pause')"><mat-icon>pause</mat-icon>Pause</button>
+          }
+          <button class="btn danger" (click)="control('cancel')"><mat-icon>stop</mat-icon>Cancel</button>
+        } @else if (store.replaying()) {
+          <button class="btn" (click)="store.open(id)"><mat-icon>skip_next</mat-icon>Skip to end</button>
+        } @else {
+          <button class="btn primary" (click)="store.replay(4)"><mat-icon>replay</mat-icon>Replay</button>
+        }
+      } @else {
+        <span class="muted">Start a session or pick one from history.</span>
+        <span class="spacer"></span>
+      }
+      <div class="tools">
+        <mat-button-toggle-group class="viewsw" [value]="view()" (change)="setView($event.value)" hideSingleSelectionIndicator aria-label="Overview or detailed graph">
+          <mat-button-toggle value="story" matTooltip="Plain-English overview of the run"><mat-icon>auto_stories</mat-icon>Story</mat-button-toggle>
+          <mat-button-toggle value="graph" matTooltip="Detailed execution graph: every agent, LLM call and MCP tool"><mat-icon>account_tree</mat-icon>Graph</mat-button-toggle>
+        </mat-button-toggle-group>
+        @if (view() === 'graph') {
+          <mat-slide-toggle [checked]="compact()" (change)="compact.set($event.checked)" matTooltip="Compact: hide MCP plumbing nodes" aria-label="Compact graph"></mat-slide-toggle>
+          <button mat-icon-button (click)="followLive()" matTooltip="Follow live execution"><mat-icon>my_location</mat-icon></button>
+          <button mat-icon-button (click)="fit()" matTooltip="Fit whole graph"><mat-icon>fit_screen</mat-icon></button>
+        }
+      </div>
+    </div>
+    <div class="graph">
+      @if (view() === 'story') {
+        <app-story-view (openStage)="zoomTo($event.key, $event.roots[0])" (openNode)="zoomToLine($event)" />
+      } @else {
+        @if (focus(); as f) {
+          <div class="focusbar">
+            <mat-icon>zoom_in</mat-icon>Showing only <b>{{ focusTitle() }}</b> · {{ graphNodes().length }} of {{ store.nodeList().length }} steps
+            <button (click)="focus.set(null)"><mat-icon>close</mat-icon>Show everything</button>
+            <button (click)="setView('story')"><mat-icon>auto_stories</mat-icon>Back to story</button>
+          </div>
+        }
+        <app-execution-graph [nodes]="graphNodes()" [edges]="store.edges()" [selectedId]="store.selectedId()"
+                             [compact]="compact()" (nodeSelected)="store.selectedId.set($event)" />
+      }
+    </div>
+    <mat-tab-group class="bottom" animationDuration="0ms" mat-stretch-tabs="false">
+      <mat-tab aria-label="Event timeline">
+        <ng-template mat-tab-label><mat-icon>timeline</mat-icon>&nbsp;Event timeline</ng-template>
+        <app-event-timeline />
+      </mat-tab>
+      <mat-tab aria-label="Test results">
+        <ng-template mat-tab-label><mat-icon>fact_check</mat-icon>&nbsp;Test results</ng-template>
+        <app-results-panel />
+      </mat-tab>
+      <mat-tab aria-label="Report">
+        <ng-template mat-tab-label><mat-icon>article</mat-icon>&nbsp;Report</ng-template>
+        <ng-template matTabContent><app-report-view /></ng-template>
+      </mat-tab>
+    </mat-tab-group>
+  </main>
+
+  <aside class="right">
+    <app-approval-panel />
+    <h2 class="ih"><mat-icon>manage_search</mat-icon>Node inspector</h2>
+    <app-node-inspector />
+  </aside>
+</div>
+@if (ev.reportFull()) { <app-report-view [overlay]="true" /> }
+<app-lightbox />

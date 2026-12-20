@@ -1,0 +1,53 @@
+# MCP servers Agentic QA Studio connects to. Add a server here; no code changes needed.
+#   scope: run    -> a fresh server process per test run (browser isolation)
+#   scope: shared -> one long-lived connection reused by all runs
+# ${VAR} values are expanded from the environment (secrets never live in this file).
+servers:
+  playwright:
+    enabled: true
+    transport: stdio
+    scope: run
+    command: npx
+    args:
+      - "-y"
+      - "@playwright/mcp@0.0.87"
+      - "--headless"
+      - "--isolated"
+      - "--browser=chrome"
+      - "--viewport-size=1280,800"
+      - "--timeout-action=8000"
+      - "--timeout-navigation=20000"
+      - "--allowed-origins=${QA_BROWSER_ALLOWED_ORIGINS}"
+      - "--output-dir=${QA_DATA_DIR}/playwright"
+    timeout_s: 45
+    max_retries: 1
+
+  # Official Filesystem MCP server, confined to the run-artifacts folder (reports are exported here).
+  filesystem:
+    enabled: true
+    transport: stdio
+    scope: shared
+    command: npx
+    args:
+      - "-y"
+      - "@modelcontextprotocol/server-filesystem@2.4.3"
+      - "${QA_ARTIFACTS_DIR}"
+    timeout_s: 20
+    max_retries: 1
+
+  # Official GitHub MCP server (Docker). Only started when QA_GITHUB_TOKEN and QA_GITHUB_REPO are set.
+  # Toolsets are limited to repos + issues; write tools are further restricted in agents.yaml and
+  # issue creation always needs human approval.
+  github:
+    enabled: true
+    enabled_if: [QA_GITHUB_TOKEN, QA_GITHUB_REPO]
+    transport: stdio
+    scope: shared
+    command: docker
+    args: ["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "-e", "GITHUB_TOOLSETS=repos,issues",
+           "ghcr.io/github/github-mcp-server:v2.3.0", "stdio"]
+    env:
+      GITHUB_PERSONAL_ACCESS_TOKEN: "${QA_GITHUB_TOKEN}"
+    timeout_s: 30
+    connect_timeout_s: 90
+    max_retries: 1

@@ -1,0 +1,15 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>QA Demo Store – Login</title><link rel="stylesheet" href="style.css"></head><body>
+<header><strong>QA Demo Store</strong><a href="index.html">Home</a><a href="products.html">Products</a><a href="contact.html">Contact</a><a href="login.html">Login</a></header>
+<main><h1>Sign in</h1><p>Demo account: username <code>demo</code>, password <code>demo123</code></p>
+<form class="card" onsubmit="return login(event)">
+<label for="username">Username</label><input id="username">
+<label for="password">Password</label><input id="password" type="password">
+<button type="submit">Sign in</button>
+<a href="forgot-password.html">Forgot password?</a>
+<div id="result" role="status"></div>
+</form></main><footer>© 2026 QA Demo Store · <a href="about.html">About us</a> · Sample application for Agentic QA Studio</footer>
+<script>
+function login(e){e.preventDefault();const r=document.getElementById('result');
+  if(username.value==='demo'&&password.value==='demo123'){r.className='msg ok';r.textContent='Welcome back, demo!';}
+  else{r.className='msg err';r.textContent='Invalid username or password.';}return false;}
+</script></body></html>

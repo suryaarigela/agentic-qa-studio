@@ -1,0 +1,4 @@
+- generic [active] [ref=e1] [box=0,0,1280,451]:
+  - banner [ref=e2] [box=0,0,1280,42]
+  - main [ref=e8] [box=194,66,892,295]
+  - contentinfo [ref=e15] [box=0,385,1280,66]

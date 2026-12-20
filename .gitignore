@@ -1,0 +1,15 @@
+# Python
+backend/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/.env
+backend/data/
+# Node / Angular
+frontend/node_modules/
+frontend/dist/
+frontend/.angular/
+# Misc
+.DS_Store
+.playwright-mcp/
+*.zip

@@ -1,0 +1,17 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>QA Demo Store – Contact</title><link rel="stylesheet" href="style.css"></head><body>
+<header><strong>QA Demo Store</strong><a href="index.html">Home</a><a href="products.html">Products</a><a href="contact.html">Contact</a><a href="login.html">Login</a></header>
+<main><h1>Contact support</h1>
+<form class="card" onsubmit="return send(event)">
+<label for="name">Name</label><input id="name" name="name">
+<label for="email">Email</label><input id="email" name="email">
+<label for="message">Message</label><textarea id="message" name="message"></textarea>
+<button type="submit">Send message</button>
+<div id="result" role="status"></div>
+</form></main><footer>© 2026 QA Demo Store · <a href="about.html">About us</a> · Sample application for Agentic QA Studio</footer>
+<script>
+function send(e){e.preventDefault();
+  const n=name.value.trim(),em=email.value.trim(),m=message.value.trim(),r=document.getElementById('result');
+  if(!n||!em||!m){r.className='msg err';r.textContent='Please fill in all fields.';return false;}
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)){r.className='msg err';r.textContent='Please enter a valid email address.';return false;}
+  r.className='msg ok';r.textContent='Thanks '+n+', your message has been sent.';return false;}
+</script></body></html>
