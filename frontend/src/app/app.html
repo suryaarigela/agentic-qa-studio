@@ -15,6 +15,9 @@
       <i class="dot tone-{{ s.state }}"></i>MCP · <b>{{ s.name }}</b><small>{{ s.tools.length }} tools</small>
     </span>
   }
+  @if (auth.required()) {
+    <button mat-icon-button matTooltip="Sign out" (click)="auth.logout()"><mat-icon>logout</mat-icon></button>
+  }
 </header>
 
 <div class="layout">
@@ -176,3 +179,5 @@
 </div>
 @if (ev.reportFull()) { <app-report-view [overlay]="true" /> }
 <app-lightbox />
+
+@if (auth.needsLogin()) { <app-login-gate /> }

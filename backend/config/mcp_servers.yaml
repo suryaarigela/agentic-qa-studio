@@ -13,7 +13,7 @@ servers:
       - "@playwright/mcp@0.0.87"
       - "--headless"
       - "--isolated"
-      - "--browser=chrome"
+      - "--browser=${QA_BROWSER}"
       - "--viewport-size=1280,800"
       - "--timeout-action=8000"
       - "--timeout-navigation=20000"

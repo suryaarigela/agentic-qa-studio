@@ -84,3 +84,22 @@ flowchart LR
 - **Untrusted content:** tool output is wrapped in `<untrusted>` tags, and the system prompt states the policy. Heuristic injection detection emits a guardrail node and a report finding.
 - **Redaction:** secrets in event payloads (tokens, keys, password fields, card numbers) are redacted before persistence or streaming.
 - **Bounded execution:** LLM/tool/time budgets, per-agent iteration caps, output-token caps, timeouts, bounded retries, cooperative and hard cancellation.
+- **Dashboard access:** with `QA_AUTH_PASSWORD` set, every `/api` route except `/api/health` and `/api/auth/*` needs a session cookie (HMAC-signed expiry, HttpOnly, SameSite=Strict, `Path=/api`). Cookies rather than a bearer header because the browser's `EventSource` cannot send headers but does send cookies. Login and rate limits are pure ASGI middleware (`app/core/auth.py`), so the SSE stream is never buffered.
+- **Rate limits:** per client IP and minute for starting runs, uploading documents and failed sign-ins (HTTP 429 with `Retry-After`). In memory, which suits a single backend process.
+
+## Operations (Phase 5)
+
+| Concern | Implementation |
+|---|---|
+| Failure recovery | LangGraph state is checkpointed to `data/checkpoints.db` (`AsyncSqliteSaver`); unfinished runs resume after a restart, at most `QA_MAX_RESUMES` times |
+| Deployment | `docker-compose.yml`: `frontend` (nginx, proxies `/api` with SSE buffering off), `backend` (non-root, Chromium and MCP servers baked in, `qa-data` volume, health check), `demo-sites` |
+| CI | `.github/workflows/ci.yml`: backend and dashboard tests, production build, no-LLM end-to-end smoke test (`scripts/smoke_test.py`), Docker build |
+| Evaluations | `backend/evals/`: retrieval metrics, and end-to-end runs scored against the demo sites' planted defects with a safety gate (no false pass, no false confirmed defect) |
+| Observability | Dashboard events are the primary trace. `app/core/otel.py` mirrors the same events to OpenTelemetry (OTLP/HTTP) as one trace per run, with GenAI token attributes; LangSmith works through LangChain's own env vars |
+
+```mermaid
+flowchart LR
+  ev[EventBus.emit] --> db[(SQLite events)]
+  ev --> sse[SSE subscribers: dashboard]
+  ev --> otel[OtelBridge] --> otlp[OTLP collector: Jaeger, Tempo, Honeycomb]
+```

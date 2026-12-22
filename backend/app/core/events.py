@@ -46,6 +46,7 @@ class EventBus:
         self._seq: dict[str, int] = defaultdict(int)
         self._subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
         self._lock = asyncio.Lock()
+        self.listeners: list[Any] = []  # e.g. the OpenTelemetry bridge: called with every event
 
     async def emit(self, run_id: str, type_: str, payload: dict[str, Any]) -> dict[str, Any]:
         async with self._lock:  # strict ordering per process
@@ -58,6 +59,8 @@ class EventBus:
             await self.store.add_event(run_id, seq, event["ts"], event)
         for q in list(self._subs[run_id]):
             q.put_nowait(event)
+        for listener in self.listeners:
+            listener.on_event(event)
         return event
 
     def subscribe(self, run_id: str) -> asyncio.Queue:
