@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { version: "0.7.13" }
+      - run: uv sync --frozen --python 3.12
+      - run: uv run pytest -q
+
+  frontend:
+    name: Dashboard tests and build
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci --no-audit --no-fund
+      - run: npx ng test --watch=false
+      - run: npx ng build --configuration production
+
+  smoke:
+    name: End-to-end smoke test (no LLM)
+    runs-on: ubuntu-latest
+    needs: backend
+    env:
+      QA_OLLAMA_BASE_URL: http://127.0.0.1:9   # no model in CI: runs stop at the first LLM call
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with: { version: "0.7.13" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: uv sync --frozen --python 3.12
+        working-directory: backend
+      - name: Start demo store and backend
+        run: |
+          (cd demo-site && python3 -m http.server 8090 --bind 127.0.0.1 > /tmp/demo.log 2>&1 &)
+          (cd backend && uv run uvicorn app.main:app --port 8000 > /tmp/backend.log 2>&1 &)
+      - run: backend/.venv/bin/python scripts/smoke_test.py
+      - if: failure()
+        run: tail -n 200 /tmp/backend.log
+
+  docker:
+    name: Docker images build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - run: docker compose build
