@@ -1,0 +1,58 @@
+# Agentic QA Studio in containers: dashboard, backend (agents + MCP servers + Chromium), demo sites.
+#   docker compose up --build        -> dashboard at http://localhost:4300
+# The LLM runs in Ollama on the host (ollama serve; models qwen2.5:3b and nomic-embed-text).
+# Set QA_LLM_PROVIDER=openai and QA_OPENAI_API_KEY in a .env file next to this one to use a hosted model.
+name: agentic-qa-studio
+
+services:
+  backend:
+    build: ./backend
+    environment:
+      QA_LLM_PROVIDER: ${QA_LLM_PROVIDER:-ollama}
+      QA_LLM_MODEL: ${QA_LLM_MODEL:-qwen2.5:3b}
+      QA_OLLAMA_BASE_URL: ${QA_OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      QA_OPENAI_API_KEY: ${QA_OPENAI_API_KEY:-}
+      QA_OPENAI_BASE_URL: ${QA_OPENAI_BASE_URL:-}
+      # Only the demo sites may be tested; add your own authorized hosts to both lists.
+      QA_ALLOWED_DOMAINS: demo-store,demo-cinema
+      QA_BROWSER_ALLOWED_ORIGINS: http://demo-store:8090;http://demo-cinema:8091
+      QA_DEFAULT_URL: http://demo-store:8090/
+      QA_CORS_ORIGINS: http://localhost:4300,http://127.0.0.1:4300
+      QA_AUTH_PASSWORD: ${QA_AUTH_PASSWORD:-}   # set in .env to require a dashboard sign-in
+      # GitHub filing is off here: the GitHub MCP server is itself a Docker container, and the
+      # backend container has no Docker access. Run the backend natively to file issues.
+    volumes:
+      - qa-data:/app/backend/data
+    extra_hosts:
+      - host.docker.internal:host-gateway   # reach Ollama on the host (needed on Linux)
+    depends_on:
+      demo-sites:
+        condition: service_started
+    shm_size: 1gb                           # Chromium needs more than Docker's 64 MB default
+    restart: unless-stopped                 # unfinished runs resume from their checkpoint
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:4300:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  demo-sites:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./demo-site:/sites/demo-site:ro
+      - ./demo-cinema:/sites/demo-cinema:ro
+      - ./docker/demo-sites.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      default:
+        aliases: [demo-store, demo-cinema]
+    ports:
+      - "127.0.0.1:18090:8090"              # optional: view the demo sites from the host
+      - "127.0.0.1:18091:8091"
+    restart: unless-stopped
+
+volumes:
+  qa-data:

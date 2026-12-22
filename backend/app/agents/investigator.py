@@ -8,8 +8,10 @@ For every failed scenario (and every broken link found by discovery):
      call is pinned to the authorised repository by the gateway;
   3. a structured root-cause hypothesis from the LLM (Investigation schema);
   4. a deterministic classification the LLM cannot override:
-       confirmed  - machine-checkable evidence (expected value absent after all steps ran, HTTP error)
-       suspected  - the failure rests on the AI judge's reading of the page only.
+       confirmed  - machine-checkable evidence: an expected value stated by the user or a requirement is
+                    absent after all steps ran, or an HTTP error page
+       suspected  - the expected value was invented by the planner, or the failure rests on the AI
+                    judge's reading of the page only.
 """
 from __future__ import annotations
 
@@ -32,14 +34,50 @@ _HTTP_ERR = re.compile(r"\b(?:status\s*)?([45]\d\d)\b")
 _CONFIDENCE = ["low", "medium", "high"]
 
 
-def classify(result: dict[str, Any]) -> tuple[str, str]:
-    """Deterministic defect classification (never decided by the LLM)."""
+_MONEY = re.compile(r"\$\s?(\d[\d,]*(?:\.\d+)?)")
+
+
+def _amounts(text: str) -> set[float]:
+    return {float(x.replace(",", "")) for x in _MONEY.findall(text or "")}
+
+
+def anchored(value: str, trusted: str) -> bool:
+    """Is an expected value stated by a trusted source (the user's instructions or a requirement)?
+
+    Money compares by amount ("$41.5" == "Total: $41.50"); other values ("Items: 2") must appear as written.
+    """
+    m = _MONEY.search(value)
+    if m:
+        return float(m.group(1).replace(",", "")) in _amounts(trusted)
+    squash = lambda t: re.sub(r"\s+", "", t or "").lower()  # noqa: E731
+    return bool(squash(value)) and squash(value) in squash(trusted)
+
+
+def classify(result: dict[str, Any], trusted: str = "") -> tuple[str, str]:
+    """Deterministic defect classification (never decided by the LLM).
+
+    confirmed: an expected value that a *trusted source* states (user instructions, retrieved requirements)
+               is not on the page after every step ran.
+    suspected: the page differs only from an expected value the AI planner wrote itself (it may be wrong,
+               e.g. a miscalculated total), or the failure rests on the AI judge's reading alone.
+    """
     missing = result.get("expected_missing") or []
-    if missing:
-        return "confirmed", (f"Deterministic assertion: expected {missing} not shown on the page after every "
-                             "step was performed; the observed values were read from the captured page.")
-    return "suspected", ("Based on the AI judge's reading of the final page only; no machine-checkable "
-                         "expected value confirmed the mismatch. Needs human review.")
+    if not missing:
+        return "suspected", ("Based on the AI judge's reading of the final page only; no machine-checkable "
+                             "expected value confirmed the mismatch. Needs human review.")
+    sourced = [v for v in missing if anchored(v, trusted)]
+    if sourced:
+        return "confirmed", (f"Deterministic assertion: expected {sourced} (stated in the instructions or "
+                             "requirements) is not shown on the page after every step was performed.")
+    return "suspected", (f"The page does not show the expected {missing}, but that value was written by the AI "
+                         "planner and is not stated in the instructions or requirements, so the expectation "
+                         "itself may be wrong. Needs human review.")
+
+
+def trusted_text(state: QAState) -> str:
+    """Sources an expected value may come from to count as confirmed evidence."""
+    rag = state.get("rag") or {}
+    return " ".join([state.get("instructions") or "", *rag.get("anchor_values", [])])
 
 
 def console_errors(raw: str) -> list[str]:
@@ -88,10 +126,11 @@ async def _diagnostics(ctx: RunContext, url: str, parent: Span) -> dict[str, lis
     return out
 
 
-async def investigate_failure(ctx: RunContext, r: dict[str, Any], span: Span, github: bool) -> dict[str, Any]:
+async def investigate_failure(ctx: RunContext, r: dict[str, Any], span: Span, github: bool,
+                             trusted: str = "") -> dict[str, Any]:
     task = await ctx.tracer.start("task", f"Investigate {r['id']} · {r['title'][:40]}", span, agent="investigator",
                                   scenario={k: r.get(k) for k in ("id", "title", "expected_result", "actual_result")})
-    classification, why = classify(r)
+    classification, why = classify(r, trusted)
     diag = await _diagnostics(ctx, r["page_url"], task)
     facts = {
         "scenario": r["title"], "page": r["page_url"], "steps": r["steps"],
@@ -175,7 +214,7 @@ async def investigator_node(state: QAState, ctx: RunContext, span: Span) -> tupl
     failed = [r for r in state.get("results") or [] if r["status"] == "failed"][:MAX_INVESTIGATIONS]
     out: list[dict[str, Any]] = []
     for r in failed:
-        out.append(await investigate_failure(ctx, r, span, github))
+        out.append(await investigate_failure(ctx, r, span, github, trusted_text(state)))
     for n, b in enumerate((state.get("discovery") or {}).get("broken_links") or [], 1):
         out.append(broken_link_investigation(b, n))
     summary = {c: sum(i["classification"] == c for i in out) for c in ("confirmed", "suspected")}

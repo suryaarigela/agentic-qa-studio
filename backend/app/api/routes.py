@@ -6,10 +6,11 @@ import json
 from typing import Literal
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 from sse_starlette.sse import EventSourceResponse
 
+from app.core.auth import COOKIE, session_cookie, session_from_scope
 from app.core.security import SecurityError
 from app.rag.ingest import IngestError
 
@@ -26,12 +27,48 @@ async def health(request: Request):
     return {"status": "ok", "active_runs": _svc(request).runs.active()}
 
 
+class LoginRequest(BaseModel):
+    password: str = Field(max_length=200)
+
+
+@router.get("/auth/status")
+async def auth_status(request: Request):
+    sessions = _svc(request).sessions
+    return {"required": sessions.required,
+            "authenticated": not sessions.required or sessions.valid(session_from_scope(request.scope))}
+
+
+@router.post("/auth/login")
+async def login(body: LoginRequest, request: Request):
+    st = _svc(request)
+    if not st.sessions.required:
+        return {"authenticated": True}
+    client = request.client.host if request.client else "?"
+    if not st.sessions.check_password(body.password):
+        wait = st.limiter.allow("logins", client, st.settings.rate_limit_logins)
+        if wait:
+            raise HTTPException(429, "Too many failed sign-ins; try again in a minute",
+                                headers={"Retry-After": str(int(wait))})
+        raise HTTPException(401, "Wrong password")
+    resp = JSONResponse({"authenticated": True})
+    resp.headers["set-cookie"] = session_cookie(st.sessions.issue(), int(st.sessions.ttl),
+                                                secure=request.url.scheme == "https")
+    return resp
+
+
+@router.post("/auth/logout")
+async def logout():
+    resp = JSONResponse({"authenticated": False})
+    resp.headers["set-cookie"] = f"{COOKIE}=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0"
+    return resp
+
+
 @router.get("/config")
 async def config(request: Request):
     s = _svc(request).settings
     return {"llm": {"provider": s.llm_provider, "model": s.llm_model},
             "allowed_domains": s.allowed_domain_list, "modes": ["exploratory", "requirements"],
-            "default_url": "http://127.0.0.1:8090/",
+            "default_url": s.default_url,
             "github": {"repo": s.github_repo, "configured": bool(s.github_token and s.github_repo)},
             "approval": {"required": s.require_defect_review, "timeout_s": s.approval_timeout_s},
             "rag": _svc(request).rag.status(),

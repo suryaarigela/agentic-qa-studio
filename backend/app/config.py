@@ -33,6 +33,15 @@ class Settings(BaseSettings):
     allowed_domains: str = "localhost,127.0.0.1"
     browser_allowed_origins: str = "http://localhost:8090;http://127.0.0.1:8090;http://localhost:8091;http://127.0.0.1:8091"
     cors_origins: str = "http://localhost:4300,http://127.0.0.1:4300"
+    # Dashboard login: off when no password is set (local development). Sessions are HttpOnly cookies.
+    auth_password: SecretStr | None = None
+    session_hours: float = 12.0
+    # API rate limits per client IP (requests per minute); failed logins are limited separately.
+    rate_limit_runs: int = 6
+    rate_limit_uploads: int = 20
+    rate_limit_logins: int = 5
+    default_url: str = "http://127.0.0.1:8090/"   # prefilled in the dashboard's URL field
+    browser: str = "chrome"                        # Playwright MCP --browser (Docker image uses chromium)
 
     # GitHub (Phase 2): the GitHub MCP server only starts when both are set.
     github_token: SecretStr | None = None   # fine-grained PAT: Issues read/write + Contents read on one repo
@@ -41,6 +50,8 @@ class Settings(BaseSettings):
     # Human-in-the-loop
     require_defect_review: bool = True      # pause for human triage/approval when defects are found
     approval_timeout_s: int = 1800          # no decision within this time = nothing is published
+    resume_on_startup: bool = True          # continue unfinished runs from their last checkpoint
+    max_resumes: int = 2                    # per run; stops a crash loop from resuming forever
 
     # RAG (Phase 3): requirements documents -> chunks -> embeddings -> sqlite-vec
     embedding_model: str = "nomic-embed-text"   # Ollama model, or an OpenAI embedding model when provider=openai
@@ -63,6 +74,10 @@ class Settings(BaseSettings):
     max_supervisor_steps: int = 12
     tool_output_chars: int = 6000  # per tool result fed back to the LLM
     context_chars: int = 24000     # message-history budget per agent loop
+
+    # Observability: OTLP/HTTP endpoint (e.g. http://localhost:4318); unset = no OpenTelemetry export.
+    otel_endpoint: str | None = None
+    otel_service_name: str = "agentic-qa-studio"
 
     # Storage
     data_dir: Path = BACKEND_DIR / "data"
@@ -97,6 +112,10 @@ class Settings(BaseSettings):
         return self.data_dir / "artifacts"
 
     @property
+    def checkpoint_db_path(self) -> Path:
+        return self.data_dir / "checkpoints.db"
+
+    @property
     def rag_db_path(self) -> Path:
         return self.data_dir / "rag.db"
 
@@ -109,6 +128,7 @@ def get_settings() -> Settings:
     # Values referenced from YAML via ${VAR}
     os.environ.setdefault("QA_DATA_DIR", str(s.data_dir))
     os.environ.setdefault("QA_BROWSER_ALLOWED_ORIGINS", s.browser_allowed_origins)
+    os.environ.setdefault("QA_BROWSER", s.browser)
     return s
 
 
@@ -123,7 +143,7 @@ def config_vars() -> dict[str, str]:
     """
     s = get_settings()
     extra = {"QA_DATA_DIR": str(s.data_dir), "QA_ARTIFACTS_DIR": str(s.artifacts_dir),
-             "QA_BROWSER_ALLOWED_ORIGINS": s.browser_allowed_origins,
+             "QA_BROWSER_ALLOWED_ORIGINS": s.browser_allowed_origins, "QA_BROWSER": s.browser,
              "QA_GITHUB_REPO": s.github_repo or "",
              "QA_GITHUB_TOKEN": s.github_token.get_secret_value() if s.github_token else ""}
     return {**extra, **{k: v for k, v in os.environ.items() if v}}

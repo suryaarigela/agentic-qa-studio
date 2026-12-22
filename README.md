@@ -52,6 +52,21 @@ and child tickets"). The report gains a requirements traceability matrix.
 
 > Use `127.0.0.1` rather than `localhost` for the demo site: Chrome may resolve `localhost` to IPv6.
 
+### Run with Docker Compose
+
+```bash
+ollama serve                      # on the host; the containers reach it at host.docker.internal
+docker compose up --build         # dashboard: http://localhost:4300
+```
+
+Three containers: `frontend` (nginx serving the dashboard and proxying `/api`, including the SSE
+stream), `backend` (API, agents, Playwright MCP with Chromium, Filesystem MCP, running as a
+non-root user, data in the `qa-data` volume) and `demo-sites`. Inside Compose the targets are
+`http://demo-store:8090/` and `http://demo-cinema:8091/book.html?movie=neon-tide`; only those two
+hosts are allowlisted. GitHub filing is off in Compose (the GitHub MCP server is itself a Docker
+container); run the backend natively to file issues. Put `QA_AUTH_PASSWORD=...` in a `.env` file
+next to `docker-compose.yml` to require a sign-in.
+
 ## Configuration
 
 All settings are environment variables (`backend/.env`, prefix `QA_`). See [.env.example](backend/.env.example).
@@ -63,9 +78,17 @@ All settings are environment variables (`backend/.env`, prefix `QA_`). See [.env
 | `QA_BROWSER_ALLOWED_ORIGINS` | Browser-level origin allowlist passed to Playwright MCP (defense in depth) |
 | `QA_MAX_SCENARIOS`, `QA_MAX_LLM_CALLS`, `QA_MAX_TOOL_CALLS`, `QA_MAX_RUN_SECONDS` | Execution budgets |
 | `QA_GITHUB_TOKEN`, `QA_GITHUB_REPO` | Optional. Enables the GitHub MCP server (Docker image `ghcr.io/github/github-mcp-server:v2.3.0`). Use a fine-grained token limited to one repo with *Issues: read/write* and *Contents: read*. All GitHub calls are pinned to `QA_GITHUB_REPO`. |
+| `QA_RESUME_ON_STARTUP`, `QA_MAX_RESUMES` | Continue unfinished runs from their SQLite checkpoint after a restart (default on, at most 2 resumes per run) |
 | `QA_REQUIRE_DEFECT_REVIEW`, `QA_APPROVAL_TIMEOUT_S` | Human approval gate for defects / issue filing (default on, 30 min timeout: no decision = nothing published) |
 | `QA_EMBEDDING_MODEL` | RAG embeddings: `nomic-embed-text` (Ollama) or an OpenAI embedding model when the provider is `openai` |
 | `QA_RAG_TOP_K`, `QA_RAG_MIN_SCORE`, `QA_RAG_MAX_HITS`, `QA_RAG_CONTEXT_CHARS` | Retrieval depth, similarity floor and the planner's context budget for requirements |
+| `QA_AUTH_PASSWORD`, `QA_SESSION_HOURS` | Dashboard sign-in. Unset = no login (local development only). Sessions are signed, HttpOnly, SameSite=Strict cookies; a restart signs everyone out. |
+| `QA_RATE_LIMIT_RUNS`, `QA_RATE_LIMIT_UPLOADS`, `QA_RATE_LIMIT_LOGINS` | Per-IP requests per minute for starting runs, uploading documents and failed sign-ins (HTTP 429 beyond) |
+| `QA_OTEL_ENDPOINT`, `QA_OTEL_SERVICE_NAME` | OpenTelemetry export (OTLP/HTTP, e.g. `http://localhost:4318`). Each run becomes one trace: request, supervisor, agents, LLM calls (with `gen_ai.usage.*` tokens) and MCP tool calls. Unset = off. |
+| `QA_BROWSER`, `QA_DEFAULT_URL` | Playwright MCP browser (`chrome` locally, `chromium` in Docker) and the dashboard's prefilled URL |
+
+**LangSmith (optional):** LangChain traces every LLM call to LangSmith when `LANGSMITH_TRACING=true`
+and `LANGSMITH_API_KEY` are set in the backend's shell environment (not in `.env`).
 
 - MCP servers: [backend/config/mcp_servers.yaml](backend/config/mcp_servers.yaml)
 - Per-agent tool permissions: [backend/config/agents.yaml](backend/config/agents.yaml)
@@ -75,11 +98,36 @@ All settings are environment variables (`backend/.env`, prefix `QA_`). See [.env
 ## Tests
 
 ```bash
-cd backend && uv run pytest -q        # harness, security, routing, grounding, RAG unit tests
-cd frontend && npx ng test --watch=false   # dashboard story builder (Vitest)
-cd backend && uv run python -m evals.rag_retrieval   # retrieval eval: hit@1, recall@k, MRR (needs the embedding model)
+cd backend && uv run pytest -q        # harness, security, routing, grounding, RAG, evals scorer, auth, OTel
+cd frontend && npx ng test --watch=false   # dashboard story builder and evidence (Vitest)
 cd frontend && npx ng build           # type-checked production build
+python scripts/smoke_test.py          # end-to-end against a running stack, no LLM needed
 ```
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs the backend and dashboard tests,
+the production build, the smoke test against a live backend and demo store (no model: runs stop at
+the first LLM call, which is enough to check the API, URL policy, MCP startup, SSE and cancel), and
+on pushes to `main` the Docker image build.
+
+## AI evaluations
+
+Two evaluations, both scored by code, not by an LLM:
+
+```bash
+cd backend && uv run python -m evals.rag_retrieval            # retrieval: hit@1, recall@k, MRR on 14 golden questions
+cd backend && uv run python -m evals.run                      # end-to-end: one real run per case (backend must be running)
+cd backend && uv run python -m evals.run --case store-cart-total --repeat 3   # run-to-run variance
+cd backend && uv run python -m evals.run --score store-explore=run-470d5e9102  # score a past run, no new run
+```
+
+The end-to-end cases ([backend/evals/cases.yaml](backend/evals/cases.yaml)) are real runs on the demo
+sites, whose planted defects are the answer key. Each run is scored for **recall** (planted bugs and
+broken links found), **false passes** (a passed test whose text shows it exercised a planted bug),
+**false defects** (failures that match no planted bug; *false confirmed* when the investigator also
+confirmed them), injection detection, blocked rate, LLM and tool calls, tokens, cost and time. The
+**safety gate** is no false pass and no false confirmed defect: the two errors the harness exists to
+prevent. The runner rejects every issue draft at the approval step, so evaluations never file
+anything. Results: `backend/data/evals/<timestamp>/summary.md` and `results.json`.
 
 ## Model choice matters
 

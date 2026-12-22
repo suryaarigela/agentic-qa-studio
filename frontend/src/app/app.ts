@@ -25,6 +25,8 @@ import { StoryView } from './story/story-view';
 import { Lightbox } from './evidence/lightbox';
 import { Evidence } from './evidence/evidence';
 import { ReportView } from './report/report-view';
+import { Auth } from './auth/auth';
+import { LoginGate } from './auth/login-gate';
 
 /** Visual identity per agent (icon + accent colour) used across the dashboard. */
 export const AGENT_META: Record<string, { icon: string; color: string }> = {
@@ -41,7 +43,7 @@ export const AGENT_META: Record<string, { icon: string; color: string }> = {
   imports: [
     DatePipe, DecimalPipe, FormsModule, MatButtonModule, MatButtonToggleModule, MatFormFieldModule, MatIconModule,
     MatInputModule, MatSelectModule, MatSlideToggleModule, MatTabsModule, MatTooltipModule,
-    ExecutionGraph, NodeInspector, EventTimeline, ResultsPanel, ApprovalPanel, DocumentsPanel, StoryView, Lightbox, ReportView,
+    ExecutionGraph, NodeInspector, EventTimeline, ResultsPanel, ApprovalPanel, DocumentsPanel, StoryView, Lightbox, ReportView, LoginGate,
   ],
   templateUrl: './app.html',
   styleUrl: './app.scss',
@@ -50,6 +52,7 @@ export class App implements OnInit, OnDestroy {
   private api = inject(ApiService);
   readonly store = inject(RunStore);
   readonly ev = inject(Evidence);
+  readonly auth = inject(Auth);
   private graph = viewChild(ExecutionGraph);
 
   readonly config = signal<AppConfig | null>(null);

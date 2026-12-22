@@ -46,9 +46,12 @@ class EventBus:
         self._seq: dict[str, int] = defaultdict(int)
         self._subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
         self._lock = asyncio.Lock()
+        self.listeners: list[Any] = []  # e.g. the OpenTelemetry bridge: called with every event
 
     async def emit(self, run_id: str, type_: str, payload: dict[str, Any]) -> dict[str, Any]:
         async with self._lock:  # strict ordering per process
+            if run_id not in self._seq:  # continue the sequence of a run resumed after a restart
+                self._seq[run_id] = await self.store.max_seq(run_id)
             self._seq[run_id] += 1
             seq = self._seq[run_id]
             event = {"run_id": run_id, "seq": seq, "ts": time.time() * 1000, "type": type_,
@@ -56,6 +59,8 @@ class EventBus:
             await self.store.add_event(run_id, seq, event["ts"], event)
         for q in list(self._subs[run_id]):
             q.put_nowait(event)
+        for listener in self.listeners:
+            listener.on_event(event)
         return event
 
     def subscribe(self, run_id: str) -> asyncio.Queue:
